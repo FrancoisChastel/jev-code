@@ -8,7 +8,7 @@ npx -y @french-castle/jev-code@latest doctor --live
 ```
 
 ```
-jev-code 0.5.1 · node v22.23.1 · darwin arm64
+jev-code 0.5.2 · node v22.23.1 · darwin arm64
 
 Configuration
   provider               TypeSafe (TYPESAFE_API_KEY ts_l…cdef)
@@ -16,8 +16,8 @@ Configuration
   model                  jev-latest
 
 Harnesses           binary        skill                           tool
-  Claude Code       found         ~/.claude/skills/jev            registered v0.5.1
-  Codex             found         ~/.codex/skills/jev             registered v0.4.1, run setup to move to v0.5.1
+  Claude Code       found         ~/.claude/skills/jev            registered v0.5.2
+  Codex             found         ~/.codex/skills/jev             registered v0.4.1, run setup to move to v0.5.2
   Pi                not found     missing                         not installed
   OpenCode          not found     missing                         not registered
 
