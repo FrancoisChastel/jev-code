@@ -282,6 +282,45 @@ describe("JevClient hardening", () => {
     expect(seen).not.toContain(key.slice(0, 12));
   });
 
+  it("removes the key in any JSON escape form, which only decodes to the key once parsed", async () => {
+    const key = "ts_slash/SECRET_0123456789abcdefghijklmnop";
+    // `\/` and `\u0053` are valid JSON for `/` and `S`; JSON.stringify never writes either.
+    const escaped = key.replace("/", "\\/").replace("S", "\\u0053");
+    const raw = (payload: string, status: number) =>
+      new Response(payload, { status, headers: { "content-type": "application/json" } });
+    const { fetch } = fakeFetch([
+      // The key straddles the 300-character cap on quoted text.
+      () => raw(`{"message":"${"x".repeat(270)} ${escaped}","echo":"${escaped}"}`, 401),
+      () => raw(`{"model":"${escaped}","answers":{}}`, 200),
+    ]);
+    const client = new JevClient({ apiKey: key, fetch, ...quiet });
+    const error = (await client.systemOne(request).catch((e: Error) => e)) as JevApiError;
+    expect(error).toBeInstanceOf(JevApiError);
+    const seen = `${error.message} ${JSON.stringify(error.body)}`;
+    expect(seen).toContain("<redacted>");
+    expect(seen).not.toContain(key.slice(0, 8));
+    const response = await client.systemOne(request);
+    expect(response.model).toBe("<redacted>");
+  });
+
+  it("falls back to the redacted JSON text when removing the key breaks the JSON", async () => {
+    // A key that spans JSON structure once decoded: redacting it leaves text that no longer parses.
+    const key = 'ts_q","b';
+    const { fetch } = fakeFetch([
+      () =>
+        new Response(String.raw`{"a":"ts_\u0071","b":"x"}`, {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+    ]);
+    const client = new JevClient({ apiKey: key, fetch, ...quiet });
+    const error = (await client.systemOne(request).catch((e: Error) => e)) as JevApiError;
+    expect(error).toBeInstanceOf(JevApiError);
+    expect(error.body).toBe('{"a":"<redacted>":"x"}');
+    expect(error.message).toContain('{"a":"<redacted>":"x"}');
+    expect(error.message).not.toMatch(/ts_(q|\\u0071)/);
+  });
+
   it("keeps a successful answer to the request's own terms", async () => {
     const asked = {
       state: "hello",

@@ -51,7 +51,8 @@ an Ollama server, which may sit on a private network; when a key would cross a n
 - Text from the host that ends up in an error the agent reads (its error message and request id)
   is cut to 300 and 100 characters and flattened to one line, so a misbehaving host can neither
   flood the agent's context nor fake structure in it. The key is removed from everything the host
-  sends back before any of it is parsed or cut short, so no fragment of it survives a cap.
+  sends back before any of it is cut short, from the raw text and again once it is parsed, however
+  the host escapes it (`\/`, `\u0053`), so no fragment of it survives a cap.
 - A successful answer reaches the agent only in the request's own terms: answers to the
   questions asked, a choice among the labels offered, probabilities over those labels or levels,
   the score legend as the caller wrote it, and a model name cut to 100 characters on one line.

@@ -148,6 +148,25 @@ export class JevClient {
   }
 
   /**
+   * The body parsed as JSON with the key removed from every string in it, or `undefined` when it
+   * is not JSON. JSON allows other escapes (`\/`, `\u0053`) that `redact` cannot see in the raw
+   * text and that decode to the key once parsed, so the parsed value is written back out in
+   * JSON.stringify's own escapes, redacted, and read again. When that round trip does not hold,
+   * the redacted JSON text stands in for the body, so the key never survives either way.
+   */
+  private parseRedacted(text: string): unknown {
+    const parsed = tryParseJson(text);
+    if (parsed === undefined) return undefined;
+    let canonical: string;
+    try {
+      canonical = this.redact(JSON.stringify(parsed));
+    } catch {
+      return "<unreadable body>";
+    }
+    return tryParseJson(canonical) ?? canonical;
+  }
+
+  /**
    * Last line of defence for "keys are never echoed": an HTTP stack or a host that quotes the
    * Authorization header back would otherwise put the key where the agent or a library caller
    * reads it. Removes the key's exact value from the message and from an API error's body.
@@ -255,14 +274,14 @@ export class JevClient {
       }
       if (response.ok) {
         // Keep the raw text when it is not JSON, so a decode error still carries what came back.
-        return { kind: "ok", body: tryParseJson(text) ?? text, requestId };
+        return { kind: "ok", body: this.parseRedacted(text) ?? text, requestId };
       }
-      const parsed = tryParseJson(text);
+      const parsed = this.parseRedacted(text) ?? text;
       const error = new JevApiError(
-        `Jev API error ${response.status}${requestId ? ` (request ${requestId})` : ""}: ${summarise(parsed, text)}`,
+        `Jev API error ${response.status}${requestId ? ` (request ${requestId})` : ""}: ${summarise(parsed)}`,
         response.status,
         requestId,
-        parsed ?? text,
+        parsed,
       );
       return {
         kind: "error",
@@ -314,8 +333,8 @@ function tryParseJson(text: string): unknown {
  * Pull a readable message out of an error body. Hosts nest it differently: TypeSafe under
  * `detail`, OpenRouter under `error`, Vercel at the top level; two levels cover them all.
  */
-function summarise(parsed: unknown, text: string): string {
-  let current = parsed;
+function summarise(body: unknown): string {
+  let current = body;
   for (let depth = 0; depth < 2 && current && typeof current === "object"; depth += 1) {
     const record = current as Record<string, unknown>;
     const candidate = record.message ?? record.error ?? record.detail;
@@ -324,7 +343,7 @@ function summarise(parsed: unknown, text: string): string {
     current = candidate;
   }
   if (current && typeof current === "object") return quoted(JSON.stringify(current)) ?? "";
-  return quoted(text) || "empty response body";
+  return quoted(typeof body === "string" ? body : JSON.stringify(body)) || "empty response body";
 }
 
 /**
