@@ -70,8 +70,10 @@ All notable changes to this project are documented here. The format follows
   and the others) is reached over https only, not just its API host; plain http stays for a
   gateway of your own.
 - The key is removed from everything a host sends back before it is parsed or cut short, so a
-  key the length cap would split no longer leaves a fragment in the error. `pi install` output
-  is scrubbed like the other harness CLIs'.
+  key the length cap would split no longer leaves a fragment in the error. It is removed again
+  once the answer is parsed, so a key spelled with other JSON escapes (`\/`, `\u0053`) cannot
+  slip past, in an error or in a successful answer's model name. `pi install` output is scrubbed
+  like the other harness CLIs'.
 - A successful answer reaches the agent only in the request's own terms, whatever the host:
   answers to the questions asked, a choice among the labels offered, probabilities over those
   labels or levels, the score legend as the caller wrote it, and a model name of at most 100
