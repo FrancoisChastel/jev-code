@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-09
+
 ### Added
 
 - Five more decision APIs, all opt-in through `JEV_CODE_PROVIDER`:
@@ -79,6 +81,10 @@ All notable changes to this project are documented here. The format follows
   labels or levels, the score legend as the caller wrote it, and a model name of at most 100
   characters on one line.
 - The package check also catches Google, Perplexity, and Vercel AI Gateway keys.
+- The repository's lockfile moves `cross-spawn` to 7.1.2, past three critical advisories
+  (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f), through an npm override.
+  jev-code never runs `cross-spawn`, and the MCP SDK's range already resolves 7.1.2 on a fresh
+  install.
 - The key advice `setup` prints keeps every secret variable out of the terminal, a `_TOKEN` as
   well as an `_API_KEY`.
 
@@ -311,7 +317,8 @@ each harness, and skill discovery. The first version published to npm.
 - CLI access to every tool (`jev-code classify --input payload.json`).
 - Claude Code plugin manifest and marketplace so the repository installs as a plugin.
 
-[Unreleased]: https://github.com/FrancoisChastel/jev-code/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/FrancoisChastel/jev-code/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/FrancoisChastel/jev-code/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/FrancoisChastel/jev-code/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/FrancoisChastel/jev-code/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/FrancoisChastel/jev-code/compare/v0.4.0...v0.4.1
