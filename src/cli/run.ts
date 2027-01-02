@@ -223,7 +223,7 @@ async function setupCommand(
 }
 
 const KEY_PROMPT =
-  "No API key found. Paste a key for TypeSafe or another decision API, or for a System One gateway of your own (input is hidden), or press Enter to skip: ";
+  "No API key found. Paste a key for TypeSafe or another decision API, or for a System One gateway of your own (input is hidden), or press Enter to skip and keep what is already saved: ";
 
 /** The last menu entry: a gateway the table does not know, reached through TYPESAFE_BASE_URL. */
 const OWN_GATEWAY = "gateway";

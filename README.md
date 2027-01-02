@@ -224,6 +224,7 @@ starts fast and works offline once that version is cached, and nothing changes u
 you decide. To upgrade, run setup again with `@latest`: it re-registers the tool with the new pin,
 replacing the old entry (also through `claude mcp` and `codex mcp`), and refreshes the copied
 skill. `doctor` shows the pinned version of every registration and says when to re-run setup.
+A key you pasted into an earlier setup is kept when your shell has none.
 
 ```bash
 npx -y @french-castle/jev-code@latest setup
