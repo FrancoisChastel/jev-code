@@ -163,15 +163,15 @@ describe("saved environments that are easy to lose or leak", () => {
   it.each([
     [
       "after another table",
-      `[mcp_servers.jev]\ncommand = "npx"\nargs = ["old"]\n\n[other]\nx = 1\n\n[mcp_servers.jev.env] # mine\nTYPESAFE_API_KEY = "${KEY}"\n\n[last]\ny = 2\n`,
+      `[mcp_servers.jev]\ncommand = "npx"\nargs = ["old"]\n\n[other]\nx = 1\n\n[mcp_servers.jev.env] # mine\nTYPESAFE_API_KEY = "${KEY}"\n\n# about last\n[last]\ny = 2\n`,
     ],
     [
       "before another table",
-      `[mcp_servers.jev.env]\nTYPESAFE_API_KEY = "${KEY}"\n\n[other]\nx = 1\n\n[mcp_servers."jev"] # mine\ncommand = "npx"\nargs = ["old"]\n\n[last]\ny = 2\n`,
+      `[mcp_servers.jev.env]\nTYPESAFE_API_KEY = "${KEY}"\n\n[other]\nx = 1\n\n[mcp_servers."jev"] # mine\ncommand = "npx"\nargs = ["old"]\n\n# about last\n[last]\ny = 2\n`,
     ],
     [
       "as dotted keys",
-      `[other]\nx = 1\n\n[mcp_servers.jev]\ncommand = "npx"\nargs = ["old"]\nenv.TYPESAFE_API_KEY = "${KEY}"\n\n[last]\ny = 2\n`,
+      `[other]\nx = 1\n\n[mcp_servers.jev]\ncommand = "npx"\nargs = ["old"]\nenv.TYPESAFE_API_KEY = "${KEY}"\n\n# about last\n[last]\ny = 2\n`,
     ],
   ])("writes each Codex table once when the env sits %s", async (_where, config) => {
     for (const text of [config, config.replaceAll("\n", "\r\n")]) {
@@ -184,7 +184,8 @@ describe("saved environments that are easy to lose or leak", () => {
       expect(count(after, KEY)).toBe(1);
       expect(after).not.toContain('mcp_servers."jev"');
       expect(after).toContain(PINNED);
-      for (const kept of ["[other]", "x = 1", "[last]", "y = 2"]) expect(after).toContain(kept);
+      for (const kept of ["[other]", "x = 1", "# about last", "[last]", "y = 2"])
+        expect(after).toContain(kept);
       expect(codexTomlServerEnv(box.codex)).toEqual({ TYPESAFE_API_KEY: KEY });
       const again = await runSetup({ ...box, ...codexOnly });
       expect(again.actions[0]?.status).toBe("unchanged");
@@ -237,7 +238,12 @@ describe("saved environments that are easy to lose or leak", () => {
   it("prints no saved value it does not know to be harmless", async () => {
     const box = sandbox();
     const proxy = "http://user:pw@proxy.example.com";
-    const env = { ...SAVED, HTTPS_PROXY: proxy };
+    const env = {
+      ...SAVED,
+      HTTPS_PROXY: proxy,
+      "npm_config_//r/:_authToken": "npm_hidden_token",
+      OLLAMA_HOST: "https://box.example.com/path_token",
+    };
     writeFileSync(join(box.home, ".claude.json"), claudeEntry(env));
     const base = { ...box, skill: false, harnesses: ["claude" as const], env: {} };
     const echo: Exec = async (_command, args) => ({ code: 1, stdout: args.join(" "), stderr: "" });
@@ -247,7 +253,9 @@ describe("saved environments that are easy to lose or leak", () => {
       await runSetup({ ...base, which: () => null }),
       await runSetup({ ...base, which: found, exec: echo }),
     ];
-    expect(JSON.stringify(reports)).not.toContain("user:pw");
+    for (const hidden of ["user:pw", "npm_hidden_token", "path_token"]) {
+      expect(JSON.stringify(reports)).not.toContain(hidden);
+    }
     expect(JSON.stringify(reports)).not.toContain(KEY);
     expect(reports[0]?.actions[0]?.detail).toContain("TYPESAFE_BASE_URL=https://gw.example.com");
     expect(reports[1]?.notes.join(" ")).not.toContain("kept");

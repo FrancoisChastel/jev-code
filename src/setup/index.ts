@@ -302,7 +302,7 @@ async function registerViaCli(
   const run: Run = (args) =>
     resolved.exec(reg.binary, args, { cwd: resolved.cwd, env: resolved.env });
   const redact = (result: { stdout: string; stderr: string }) =>
-    redactSecrets(`${result.stdout}${result.stderr}`, resolved.spec.env).trim();
+    redactSecrets(`${result.stdout}${result.stderr}`, resolved.spec.env, resolved.kept).trim();
   const wanted = [resolved.spec.command, ...resolved.spec.args];
   const current = await reg.current(run);
   const comparable = wanted.every((arg) => !/\s/.test(arg));
@@ -328,7 +328,7 @@ async function registerViaCli(
       const copy = backup ? ` The previous configuration, key included, is in ${backup}.` : "";
       return failed(
         harness,
-        `${reg.cli} removed the previous registration but re-adding failed (${why}). Run: ${reg.cli} ${redactedCommand(reg.addArgs)}${copy}`,
+        `${reg.cli} removed the previous registration but re-adding failed (${why}). Run: ${reg.cli} ${redactedCommand(reg.addArgs, resolved.kept)}${copy}`,
       );
     }
     // The new entry holds the key again; another copy of it would only be one more to protect.
@@ -372,13 +372,22 @@ function shellQuote(args: readonly string[]): string {
     .join(" ");
 }
 
+/**
+ * Whether a variable may be printed as it is. A saved address is shown only when it is a bare
+ * origin: setup did not get it from this shell, and its path may carry a token.
+ */
+function isPrintable(name: string, value: string, kept: boolean): boolean {
+  if (!isShowable(name, value)) return false;
+  return !kept || !URL.canParse(value) || /^https?:\/\/[^/]+\/?$/.test(value);
+}
+
 /** The command as shown to the user: no key, and no value setup cannot vouch for. */
-function redactedCommand(args: readonly string[]): string {
+function redactedCommand(args: readonly string[], kept = false): string {
   return shellQuote(
     args.map((arg, index) => {
-      const [, name = "", value = ""] = /^([A-Za-z0-9_]+)=([\s\S]+)$/.exec(arg) ?? [];
+      const [, name = "", value = ""] = /^([^=]+)=([\s\S]+)$/.exec(arg) ?? [];
       const isEnv = ["-e", "--env"].includes(args[index - 1] ?? "");
-      if (!name || isShowable(name, value)) return arg;
+      if (!name || isPrintable(name, value, kept)) return arg;
       if (isSecretName(name)) return `${name}=<your key>`;
       return isEnv ? `${name}=<your value>` : arg;
     }),
@@ -389,11 +398,12 @@ function redactedCommand(args: readonly string[]): string {
 const MIN_HIDDEN_CHARS = 8;
 
 /** A harness CLI that echoes its argv on failure would print the key; strip what is not ours to show. */
-function redactSecrets(text: string, env: Record<string, string>): string {
+function redactSecrets(text: string, env: Record<string, string>, kept = false): string {
   let out = text;
   for (const [name, value] of Object.entries(env)) {
     const hidden = isSecretName(name) || value.length >= MIN_HIDDEN_CHARS;
-    if (value && hidden && !isShowable(name, value)) out = out.split(value).join("<redacted>");
+    if (value && hidden && !isPrintable(name, value, kept))
+      out = out.split(value).join("<redacted>");
   }
   return out;
 }
@@ -467,11 +477,16 @@ async function claudeTool(resolved: Resolved): Promise<SetupAction> {
       harness,
       kind: "tool",
       status: "manual",
-      detail: `\`claude\` not found on PATH. Run: claude ${redactedCommand(args)}`,
+      detail: `\`claude\` not found on PATH. Run: claude ${redactedCommand(args, resolved.kept)}`,
     };
   }
   if (resolved.dryRun) {
-    return { harness, kind: "tool", status: "planned", detail: `claude ${redactedCommand(args)}` };
+    return {
+      harness,
+      kind: "tool",
+      status: "planned",
+      detail: `claude ${redactedCommand(args, resolved.kept)}`,
+    };
   }
   // `claude mcp get` ignores scope, so read the scope being written: the project's .mcp.json
   // directly, or the listing only when it reports the user scope.
@@ -516,7 +531,12 @@ async function codexTool(resolved: Resolved): Promise<SetupAction> {
     );
   }
   if (resolved.dryRun) {
-    return { harness, kind: "tool", status: "planned", detail: `codex ${redactedCommand(args)}` };
+    return {
+      harness,
+      kind: "tool",
+      status: "planned",
+      detail: `codex ${redactedCommand(args, resolved.kept)}`,
+    };
   }
   return registerViaCli(harness, resolved, {
     cli: "codex",

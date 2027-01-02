@@ -352,7 +352,20 @@ function codexServerSections(lines: readonly string[]): TomlSection[] {
     if (open) open.end = index;
     sections.push({ header, start: index, end: lines.length });
   });
-  return sections.filter(({ header }) => header === CODEX_TABLE || header === CODEX_ENV_TABLE);
+  return sections
+    .filter(({ header }) => header === CODEX_TABLE || header === CODEX_ENV_TABLE)
+    .map((section) => ({ ...section, end: beforeTrailingComment(lines, section) }));
+}
+
+/** A comment right above the next table belongs to that table, so a rewrite must leave it. */
+function beforeTrailingComment(lines: readonly string[], { start, end }: TomlSection): number {
+  let comment = end;
+  for (let index = end - 1; index > start; index -= 1) {
+    const line = (lines[index] ?? "").trim();
+    if (line.startsWith("#")) comment = index;
+    else if (line !== "") break;
+  }
+  return comment;
 }
 
 function codexSectionLines(lines: readonly string[], table: string): string[] | undefined {
