@@ -98,8 +98,10 @@ Installs pinned to 0.5.1 keep running it until you run `setup` again or update t
 ### Fixed
 
 - `setup` no longer drops a saved key when the shell has none. A key pasted into an earlier setup
-  lives only in the harness config, and upgrading used to rewrite the entry without it; the
-  entry's variables are now kept and only the version moves.
+  lives only in the harness config, and upgrading used to rewrite the entry without it. The
+  variables already in the entry are now kept, and a project file's key becomes a reference.
+- Without the `codex` CLI, `setup` finds the env table of a Codex entry wherever it sits in
+  `config.toml`, so updating the entry never declares that table twice.
 - `jev-code help` lists every host `JEV_CODE_PROVIDER` accepts.
 - `setup` reports a harness CLI that cannot be started (a `.cmd` shim on Windows, say) as a
   failed step instead of crashing.

@@ -156,6 +156,124 @@ describe("setup without a key in the shell", () => {
   });
 });
 
+describe("saved environments that are easy to lose or leak", () => {
+  const codexOnly = { ...quiet, harnesses: ["codex" as const], env: {} };
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  it.each([
+    [
+      "after another table",
+      `[mcp_servers.jev]\ncommand = "npx"\nargs = ["old"]\n\n[other]\nx = 1\n\n[mcp_servers.jev.env] # mine\nTYPESAFE_API_KEY = "${KEY}"\n\n[last]\ny = 2\n`,
+    ],
+    [
+      "before another table",
+      `[mcp_servers.jev.env]\nTYPESAFE_API_KEY = "${KEY}"\n\n[other]\nx = 1\n\n[mcp_servers."jev"] # mine\ncommand = "npx"\nargs = ["old"]\n\n[last]\ny = 2\n`,
+    ],
+    [
+      "as dotted keys",
+      `[other]\nx = 1\n\n[mcp_servers.jev]\ncommand = "npx"\nargs = ["old"]\nenv.TYPESAFE_API_KEY = "${KEY}"\n\n[last]\ny = 2\n`,
+    ],
+  ])("writes each Codex table once when the env sits %s", async (_where, config) => {
+    for (const text of [config, config.replaceAll("\n", "\r\n")]) {
+      const box = sandbox();
+      writeFileSync(box.codex, text);
+      await runSetup({ ...box, ...codexOnly });
+      const after = readFileSync(box.codex, "utf8");
+      expect(count(after, "[mcp_servers.jev]")).toBe(1);
+      expect(count(after, "[mcp_servers.jev.env]")).toBe(1);
+      expect(count(after, KEY)).toBe(1);
+      expect(after).not.toContain('mcp_servers."jev"');
+      expect(after).toContain(PINNED);
+      for (const kept of ["[other]", "x = 1", "[last]", "y = 2"]) expect(after).toContain(kept);
+      expect(codexTomlServerEnv(box.codex)).toEqual({ TYPESAFE_API_KEY: KEY });
+      const again = await runSetup({ ...box, ...codexOnly });
+      expect(again.actions[0]?.status).toBe("unchanged");
+    }
+  });
+
+  /** `claude` refuses a duplicate, removes the old entry, then does as `readd` says. */
+  async function replaceInClaude(readd: number) {
+    const box = sandbox();
+    const file = join(box.home, ".claude.json");
+    writeFileSync(file, claudeEntry(SAVED));
+    let adds = 0;
+    const exec: Exec = async (_command, args) => {
+      if (args[1] === "get")
+        return { code: 0, stdout: "Scope: User config\nCommand: npx\nArgs: old\n", stderr: "" };
+      if (args[1] === "remove") writeFileSync(file, "{}");
+      if (args[1] !== "add") return { code: 0, stdout: "", stderr: "" };
+      adds += 1;
+      return adds === 1
+        ? { code: 1, stdout: "", stderr: "jev already exists" }
+        : { code: readd, stdout: "", stderr: readd ? "disk full" : "" };
+    };
+    const report = await runSetup({
+      ...box,
+      skill: false,
+      harnesses: ["claude"],
+      env: {},
+      exec,
+      which: (bin) => `/usr/bin/${bin}`,
+    });
+    const backups = readdirSync(box.home).filter((name) => name.startsWith(".claude.json.bak-"));
+    return { box, report, backups };
+  }
+
+  it("leaves a backup when claude drops the old entry and cannot add the new one", async () => {
+    const { box, report, backups } = await replaceInClaude(1);
+    expect(report.actions[0]?.status).toBe("failed");
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(box.home, backups[0] ?? ""), "utf8")).toContain(KEY);
+    expect(report.actions[0]?.detail).toContain(backups[0]);
+    expect(report.notes.join(" ")).not.toContain("kept");
+  });
+
+  it("leaves no extra copy of the key when claude succeeds", async () => {
+    const { report, backups } = await replaceInClaude(0);
+    expect(report.actions[0]?.status).toBe("updated");
+    expect(backups).toEqual([]);
+  });
+
+  it("prints no saved value it does not know to be harmless", async () => {
+    const box = sandbox();
+    const proxy = "http://user:pw@proxy.example.com";
+    const env = { ...SAVED, HTTPS_PROXY: proxy };
+    writeFileSync(join(box.home, ".claude.json"), claudeEntry(env));
+    const base = { ...box, skill: false, harnesses: ["claude" as const], env: {} };
+    const echo: Exec = async (_command, args) => ({ code: 1, stdout: args.join(" "), stderr: "" });
+    const found = (bin: string) => `/usr/bin/${bin}`;
+    const reports = [
+      await runSetup({ ...base, dryRun: true, which: found }),
+      await runSetup({ ...base, which: () => null }),
+      await runSetup({ ...base, which: found, exec: echo }),
+    ];
+    expect(JSON.stringify(reports)).not.toContain("user:pw");
+    expect(JSON.stringify(reports)).not.toContain(KEY);
+    expect(reports[0]?.actions[0]?.detail).toContain("TYPESAFE_BASE_URL=https://gw.example.com");
+    expect(reports[1]?.notes.join(" ")).not.toContain("kept");
+  });
+
+  it("keeps a project reference to another variable, and says where requests go", async () => {
+    const box = sandbox();
+    const file = join(box.cwd, "opencode.json");
+    const env = {
+      TYPESAFE_API_KEY: "{env:WORK_KEY}",
+      TYPESAFE_BASE_URL: "https://gw.example.com/a",
+    };
+    writeFileSync(file, opencodeEntry(env));
+    const report = await runSetup({
+      ...box,
+      ...quiet,
+      scope: "project",
+      harnesses: ["opencode"],
+      env: {},
+    });
+    expect(json(file).mcp.jev.environment).toEqual(env);
+    expect(report.notes.join(" ")).toContain("https://gw.example.com");
+    expect(report.notes.join(" ")).not.toContain("no longer hold");
+  });
+});
+
 describe("setup that should replace the saved environment", () => {
   it("uses the shell's key when there is one", async () => {
     const box = sandbox();

@@ -17,6 +17,11 @@ export function shellNamesHost(env: NodeJS.ProcessEnv): boolean {
   return describeConfig(env).provider !== undefined;
 }
 
+/** Where the claude CLI keeps user-scope servers. */
+export function claudeUserConfig(home: string, env: NodeJS.ProcessEnv): string {
+  return join(env.CLAUDE_CONFIG_DIR || home, ".claude.json");
+}
+
 /**
  * The environment a harness already hands the server, or undefined when there is none to keep.
  * It may be the only copy of a key pasted into an earlier setup, so setup carries it over when
@@ -39,7 +44,7 @@ function readServerEnv(
     case "claude":
       return scope === "project"
         ? mcpEntryEnv(join(cwd, ".mcp.json"), "mcpServers")
-        : mcpEntryEnv(join(env.CLAUDE_CONFIG_DIR || home, ".claude.json"), "mcpServers");
+        : mcpEntryEnv(claudeUserConfig(home, env), "mcpServers");
     case "codex": {
       // Only the codex CLI follows CODEX_HOME; without it, setup edits ~/.codex itself.
       const dir = (which("codex") && env.CODEX_HOME) || join(home, ".codex");

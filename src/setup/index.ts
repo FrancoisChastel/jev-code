@@ -1,13 +1,16 @@
+import { rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { describeConfig, describeProviderInUse } from "../core/config.js";
+import { describeConfig, describeProviderInUse, ENV } from "../core/config.js";
 import { PROVIDERS } from "../core/providers.js";
 import { PACKAGE_NAME, VERSION } from "../version.js";
 import {
   backupFile,
   defaultServerCommand,
   holdsSecret,
+  isReference,
   isSecretName,
+  isShowable,
   listingScope,
   type McpServerSpec,
   mcpEntryCommand,
@@ -29,7 +32,7 @@ import {
   type Harness,
   harnessPaths,
 } from "./harnesses.js";
-import { savedServerEnv, shellNamesHost } from "./saved.js";
+import { claudeUserConfig, savedServerEnv, shellNamesHost } from "./saved.js";
 import { installSkill } from "./skills.js";
 
 export type SetupScope = "user" | "project";
@@ -140,7 +143,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupReport>
       saved ? { ...resolved, spec: { ...resolved.spec, env: saved }, kept: true } : resolved,
     );
     actions.push(action);
-    if (saved && action.status !== "failed") kept.push({ harness, env: saved });
+    if (saved && !["failed", "manual"].includes(action.status)) kept.push({ harness, env: saved });
   }
 
   if (harnesses.length === 0) {
@@ -159,22 +162,31 @@ interface KeptEnv {
 
 /** Say that saved configuration was kept, and what a project still needs from the shell. */
 function keptNotes(problem: string | undefined, scope: SetupScope, kept: KeptEnv[]): string[] {
+  const list = (names: string[]) => new Intl.ListFormat("en").format([...new Set(names)]);
   const why = problem ?? "No API key found in this shell.";
-  const names = new Intl.ListFormat("en").format(
-    kept.map(({ harness }) => HARNESS_LABEL[harness]),
-  );
+  const names = list(kept.map(({ harness }) => HARNESS_LABEL[harness]));
+  const hosts = kept.flatMap(({ env }) => savedOrigin(env[ENV.baseUrl]) ?? []);
+  const where = hosts.length ? ` Their saved ${ENV.baseUrl} points at ${list(hosts)}.` : "";
   const notes = [
-    `${why} ${names} kept the configuration saved by an earlier setup. Set a key in the shell and run setup again to replace it.`,
+    `${why} ${names} kept the variables already in the config.${where} Set a key in the shell and run setup again to replace them.`,
   ];
   // Codex has no project file: its entry is the user's, and keeps the key itself.
-  const moved = kept.filter(({ harness, env }) => harness !== "codex" && holdsSecret(env));
+  const moved = kept
+    .filter(({ harness }) => harness !== "codex")
+    .flatMap(({ env }) => Object.entries(env))
+    .filter(([name, value]) => isSecretName(name) && !isReference(value))
+    .map(([name]) => name);
   if (scope === "project" && moved.length) {
-    const keys = [...new Set(moved.flatMap(({ env }) => Object.keys(env).filter(isSecretName)))];
     notes.push(
-      `Project files no longer hold the key itself: export ${keys.join(", ")} before starting your agent. If the project file was your only copy, take the key from its .bak-* backup before deleting that.`,
+      `Project files no longer hold the key itself: export ${list(moved)} before starting your agent. If the project file was your only copy, take the key from its .bak-* backup before deleting that.`,
     );
   }
   return notes;
+}
+
+/** The origin only: a hand-edited URL may embed a credential or carry one in its path. */
+function savedOrigin(url: string | undefined): string | undefined {
+  return url && URL.canParse(url) ? new URL(url).origin : undefined;
 }
 
 /** Explain which key setup found, where it went, and what to do when it found none. */
@@ -272,6 +284,8 @@ interface CliRegistration {
   current: (run: Run) => Promise<string[] | undefined>;
   /** True when the current entry must be rewritten even if its command matches. */
   stale?: boolean;
+  /** The file the CLI edits, copied before a removal that could lose a saved key. */
+  file?: string;
 }
 
 /**
@@ -302,18 +316,23 @@ async function registerViaCli(
   }
   let added = await run(reg.addArgs);
   if (added.code !== 0 && /already/i.test(redact(added))) {
+    const backup = resolved.kept && reg.file ? backupFile(reg.file) : undefined;
     const removed = await run(reg.removeArgs);
     if (removed.code !== 0) {
+      if (backup) rmSync(backup);
       return failed(harness, `${reg.cli} mcp remove failed: ${redact(removed)}`);
     }
     added = await run(reg.addArgs);
     if (added.code !== 0) {
       const why = redact(added) || `exit ${added.code}`;
+      const copy = backup ? ` The previous configuration, key included, is in ${backup}.` : "";
       return failed(
         harness,
-        `${reg.cli} removed the previous registration but re-adding failed (${why}). Run: ${reg.cli} ${redactedCommand(reg.addArgs)}`,
+        `${reg.cli} removed the previous registration but re-adding failed (${why}). Run: ${reg.cli} ${redactedCommand(reg.addArgs)}${copy}`,
       );
     }
+    // The new entry holds the key again; another copy of it would only be one more to protect.
+    if (backup) rmSync(backup);
   }
   if (added.code !== 0) {
     return failed(harness, redact(added) || `${reg.cli} exited with ${added.code}`);
@@ -353,21 +372,28 @@ function shellQuote(args: readonly string[]): string {
     .join(" ");
 }
 
+/** The command as shown to the user: no key, and no value setup cannot vouch for. */
 function redactedCommand(args: readonly string[]): string {
   return shellQuote(
-    args.map((arg) =>
-      /^[A-Z0-9_]+=\$\{[A-Z0-9_]+\}$/.test(arg)
-        ? arg
-        : arg.replace(/^([A-Z0-9_]*(?:API_KEY|TOKEN)=)[\s\S]+$/, "$1<your key>"),
-    ),
+    args.map((arg, index) => {
+      const [, name = "", value = ""] = /^([A-Za-z0-9_]+)=([\s\S]+)$/.exec(arg) ?? [];
+      const isEnv = ["-e", "--env"].includes(args[index - 1] ?? "");
+      if (!name || isShowable(name, value)) return arg;
+      if (isSecretName(name)) return `${name}=<your key>`;
+      return isEnv ? `${name}=<your value>` : arg;
+    }),
   );
 }
 
-/** A harness CLI that echoes its argv on failure would print the key; strip every secret value. */
+/** Shorter values, like "1" or "true", are no secret, and removing them would garble the text. */
+const MIN_HIDDEN_CHARS = 8;
+
+/** A harness CLI that echoes its argv on failure would print the key; strip what is not ours to show. */
 function redactSecrets(text: string, env: Record<string, string>): string {
   let out = text;
   for (const [name, value] of Object.entries(env)) {
-    if (isSecretName(name) && value) out = out.split(value).join("<redacted>");
+    const hidden = isSecretName(name) || value.length >= MIN_HIDDEN_CHARS;
+    if (value && hidden && !isShowable(name, value)) out = out.split(value).join("<redacted>");
   }
   return out;
 }
@@ -383,7 +409,7 @@ function withKeyReferences(
   const env = Object.fromEntries(
     Object.entries(spec.env).map(([name, value]) => [
       name,
-      isSecretName(name) ? reference(name) : value,
+      isSecretName(name) && !isReference(value) ? reference(name) : value,
     ]),
   );
   return { ...spec, env };
@@ -463,6 +489,7 @@ async function claudeTool(resolved: Resolved): Promise<SetupAction> {
     removeArgs: ["mcp", "remove", "-s", resolved.scope, "jev"],
     current,
     stale: leaked,
+    ...(resolved.scope === "user" ? { file: claudeUserConfig(resolved.home, resolved.env) } : {}),
   });
   return withLeakWarning(action, leaked, projectFile);
 }
