@@ -12,7 +12,7 @@ What it does:
 | Piece | User scope | Project scope |
 | --- | --- | --- |
 | Skill | `~/.claude/skills/jev/` | `.claude/skills/jev/` |
-| Tool | `claude mcp add --scope user jev -- npx -y @french-castle/jev-code@0.5.1 mcp` | `claude mcp add --scope project ...`, which writes `.mcp.json` |
+| Tool | `claude mcp add --scope user jev -- npx -y @french-castle/jev-code@0.5.2 mcp` | `claude mcp add --scope project ...`, which writes `.mcp.json` |
 
 Project scope never puts the key in `.mcp.json`, which is meant to be committed: the entry reads
 `"TYPESAFE_API_KEY": "${TYPESAFE_API_KEY}"` (or the variable of your host), and Claude Code
@@ -42,7 +42,7 @@ The skill is then invoked as `/jev-code:jev`, and the tools appear as
 Register the server yourself:
 
 ```bash
-claude mcp add --scope user jev -e TYPESAFE_API_KEY=<your key> -- npx -y @french-castle/jev-code@0.5.1 mcp
+claude mcp add --scope user jev -e TYPESAFE_API_KEY=<your key> -- npx -y @french-castle/jev-code@0.5.2 mcp
 ```
 
 or add it to a project's `.mcp.json`:
@@ -52,7 +52,7 @@ or add it to a project's `.mcp.json`:
   "mcpServers": {
     "jev": {
       "command": "npx",
-      "args": ["-y", "@french-castle/jev-code@0.5.1", "mcp"],
+      "args": ["-y", "@french-castle/jev-code@0.5.2", "mcp"],
       "env": { "TYPESAFE_API_KEY": "${TYPESAFE_API_KEY}" }
     }
   }
