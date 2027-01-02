@@ -100,7 +100,9 @@ reads files, git state, or session history on its own.
 - `setup` copies the one key in use, and only that one, into user-level harness MCP
   configurations, because some harnesses filter the environment before launching servers;
   `--no-env` disables that. In a terminal, `setup` can take the key from a hidden prompt
-  (`--no-prompt` disables it); a pasted key goes to the same places and nowhere else.
+  (`--no-prompt` disables it); a pasted key goes to the same places and nowhere else. When the
+  shell names no usable host, `setup` reads the key back from the harness's own entry and writes
+  it to that same entry, with the address saved beside it and never one from the shell.
 - Project-scope files (`.mcp.json`, `opencode.json`) are meant to be committed, so they never hold
   a key: `setup --project` writes a reference the harness expands at launch (`${TYPESAFE_API_KEY}`
   for Claude Code, `{env:TYPESAFE_API_KEY}` for OpenCode), and the key stays in your shell.

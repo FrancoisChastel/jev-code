@@ -117,8 +117,23 @@ export function isSecretName(name: string): boolean {
   return /(?:API_KEY|TOKEN)$/.test(name);
 }
 
+const SETTING_NAMES: ReadonlySet<string> = new Set([
+  ENV.provider,
+  ENV.baseUrl,
+  ENV.model,
+  ...PROVIDERS.flatMap(({ hostEnv, endpoint }) => [hostEnv ?? [], endpoint?.env ?? []].flat()),
+]);
+
+/**
+ * True when a variable's value may be shown: a reference, or one of our own settings. A saved
+ * entry can hold variables a user added, a proxy URL with a password say, so the rest is hidden.
+ */
+export function isShowable(name: string, value: string): boolean {
+  return isReference(value) || (SETTING_NAMES.has(name) && !value.includes("@"));
+}
+
 /** A reference a harness expands at launch, like `${TYPESAFE_API_KEY}`, is not a secret. */
-function isReference(value: string): boolean {
+export function isReference(value: string): boolean {
   return /^(?:\$\{[A-Za-z0-9_]+\}|\{env:[A-Za-z0-9_]+\})$/.test(value);
 }
 
@@ -146,6 +161,12 @@ export function writeFileWithBackup(
   mkdirSync(dirname(path), { recursive: true, ...(options.secret ? { mode: PRIVATE_DIR } : {}) });
   writeThroughDescriptor(path, content, options.secret ? PRIVATE_FILE : undefined);
   return backup;
+}
+
+/** Keep a copy of a file another program is about to rewrite; undefined when it is absent. */
+export function backupFile(path: string): string | undefined {
+  const previous = readIfPresent(path);
+  return previous === undefined ? undefined : writeBackup(path, previous);
 }
 
 function readIfPresent(path: string): Buffer | undefined {
@@ -295,7 +316,7 @@ export function upsertMcpServersJson(
   return { changed: true, ...replaced, ...(backup ? { backup } : {}) };
 }
 
-const CODEX_TABLE = new RegExp(`^\\[mcp_servers\\.${MCP_SERVER_KEY}\\]\\s*$`, "m");
+const CODEX_TABLE = `[mcp_servers.${MCP_SERVER_KEY}]`;
 const CODEX_ENV_TABLE = `[mcp_servers.${MCP_SERVER_KEY}.env]`;
 
 /** Split on either line ending; callers re-join with the file's own. */
@@ -303,27 +324,53 @@ function splitLines(text: string): string[] {
   return text.split(/\r?\n/);
 }
 
+/** A table header without its quotes, spaces, and comment; undefined for any other line. */
+function tableHeader(line: string): string | undefined {
+  const text = line.trim();
+  if (!text.startsWith("[")) return undefined;
+  const header = /^(\[[^\]#]*\])\s*(?:#.*)?$/.exec(text)?.[1];
+  return header?.replace(/["'\s]/g, "") ?? text;
+}
+
+interface TomlSection {
+  header: string;
+  start: number;
+  end: number;
+}
+
 /**
- * Line range of our table and its env sub-table inside a config.toml, when present. TOML lets
- * the env sub-table come first; when it does and nothing else sits between, it is included.
+ * Our table and its env sub-table inside a config.toml, each up to the next header. TOML lets
+ * them come in either order with other tables between, and refuses a table declared twice, so a
+ * rewrite has to find both wherever they are.
  */
-function codexTomlServerRange(
-  lines: readonly string[],
-): { start: number; end: number } | undefined {
-  let start = lines.findIndex((line) => CODEX_TABLE.test(line));
-  if (start === -1) return undefined;
-  let end = start + 1;
-  while (end < lines.length) {
-    const line = (lines[end] ?? "").trim();
-    if (line.startsWith("[") && line !== CODEX_ENV_TABLE) break;
-    end += 1;
+function codexServerSections(lines: readonly string[]): TomlSection[] {
+  const sections: TomlSection[] = [];
+  lines.forEach((line, index) => {
+    const header = tableHeader(line);
+    if (!header) return;
+    const open = sections.at(-1);
+    if (open) open.end = index;
+    sections.push({ header, start: index, end: lines.length });
+  });
+  return sections
+    .filter(({ header }) => header === CODEX_TABLE || header === CODEX_ENV_TABLE)
+    .map((section) => ({ ...section, end: beforeTrailingComment(lines, section) }));
+}
+
+/** A comment right above the next table belongs to that table, so a rewrite must leave it. */
+function beforeTrailingComment(lines: readonly string[], { start, end }: TomlSection): number {
+  let comment = end;
+  for (let index = end - 1; index > start; index -= 1) {
+    const line = (lines[index] ?? "").trim();
+    if (line.startsWith("#")) comment = index;
+    else if (line !== "") break;
   }
-  const envFirst = lines.findIndex((line) => line.trim() === CODEX_ENV_TABLE);
-  if (envFirst !== -1 && envFirst < start) {
-    const between = lines.slice(envFirst + 1, start);
-    if (!between.some((line) => line.trim().startsWith("["))) start = envFirst;
-  }
-  return { start, end };
+  return comment;
+}
+
+function codexSectionLines(lines: readonly string[], table: string): string[] | undefined {
+  const section = codexServerSections(lines).find(({ header }) => header === table);
+  return section && lines.slice(section.start + 1, section.end);
 }
 
 /**
@@ -334,15 +381,55 @@ function codexTomlServerRange(
 export function codexTomlServerCommand(configPath: string): string[] | undefined {
   if (!existsSync(configPath)) return undefined;
   const lines = splitLines(readFileSync(configPath, "utf8"));
-  const range = codexTomlServerRange(lines);
-  if (!range) return undefined;
-  const block = lines.slice(range.start, range.end).join("\n");
+  const block = codexSectionLines(lines, CODEX_TABLE)?.join("\n");
+  if (block === undefined) return undefined;
   const command = /^command\s*=\s*("(?:[^"\\]|\\.)*")\s*$/m.exec(block)?.[1];
   const args = /^args\s*=\s*(\[[^\]]*\])\s*$/m.exec(block)?.[1];
   if (!command) return undefined;
   try {
     const parsedArgs = args ? (JSON.parse(args) as unknown[]).map(String) : [];
     return [String(JSON.parse(command)), ...parsedArgs];
+  } catch {
+    return undefined;
+  }
+}
+
+const TOML_PAIR = /(?:"([A-Za-z0-9_]+)"|([A-Za-z0-9_]+))\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/g;
+
+/**
+ * The environment our Codex entry hands the server, or undefined when there is none: from its
+ * env sub-table, an inline table, or dotted `env.NAME` keys. Reads the strings this tool and the
+ * codex CLI write, and single-quoted ones; anything else is skipped.
+ */
+export function codexTomlServerEnv(configPath: string): Record<string, string> | undefined {
+  if (!existsSync(configPath)) return undefined;
+  const lines = splitLines(readFileSync(configPath, "utf8"));
+  const main = (codexSectionLines(lines, CODEX_TABLE) ?? []).map((line) => line.trim());
+  const inline = main
+    .filter((line) => /^env\s*=\s*\{/.test(line))
+    .flatMap((line) => tomlPairs(line));
+  const single = [
+    ...main
+      .filter((line) => /^env\s*\./.test(line))
+      .map((line) => line.replace(/^env\s*\.\s*/, "")),
+    ...(codexSectionLines(lines, CODEX_ENV_TABLE) ?? []).map((line) => line.trim()),
+  ].flatMap((line) => (line.startsWith("#") ? [] : tomlPairs(line).slice(0, 1)));
+  const pairs = [...inline, ...single];
+  return pairs.length ? Object.fromEntries(pairs) : undefined;
+}
+
+function tomlPairs(line: string): Array<[string, string]> {
+  return [...line.matchAll(TOML_PAIR)].flatMap(([, quotedName, bareName, literal = ""]) => {
+    const value = tomlString(literal);
+    return value === undefined ? [] : [[quotedName ?? bareName ?? "", value] as [string, string]];
+  });
+}
+
+/** A one-line TOML string: literal in single quotes, else read as JSON, which covers basic ones. */
+function tomlString(literal: string): string | undefined {
+  if (literal.startsWith("'")) return literal.slice(1, -1);
+  try {
+    return String(JSON.parse(literal));
   } catch {
     return undefined;
   }
@@ -377,13 +464,19 @@ export function upsertCodexToml(
   const eol = existing.includes("\r\n") ? "\r\n" : "\n";
   const block = codexTomlBlock(spec);
   const lines = splitLines(existing);
-  const range = codexTomlServerRange(lines);
-  if (range) {
-    const current = lines.slice(range.start, range.end).join("\n");
+  const ours = codexServerSections(lines);
+  const [first] = ours;
+  if (first) {
+    const current = ours.flatMap(({ start, end }) => lines.slice(start, end)).join("\n");
     if (current.trim() === block.trim()) return { changed: false };
     if (options.dryRun) return { changed: true, planned: true, updated: true };
-    const replaced = [...block.trimEnd().split("\n"), ""];
-    const next = [...lines.slice(0, range.start), ...replaced, ...lines.slice(range.end)].join(eol);
+    const isOurs = (index: number) => ours.some(({ start, end }) => index >= start && index < end);
+    const next = lines
+      .flatMap((line, index) => {
+        if (index === first.start) return [...block.trimEnd().split("\n"), ""];
+        return isOurs(index) ? [] : [line];
+      })
+      .join(eol);
     const backup = writeFileWithBackup(configPath, next, { secret: holdsSecret(spec.env) });
     return { changed: true, updated: true, ...(backup ? { backup } : {}) };
   }
@@ -399,7 +492,8 @@ export function upsertCodexToml(
 }
 
 export function codexTomlHasServer(configPath: string): boolean {
-  return existsSync(configPath) && CODEX_TABLE.test(readFileSync(configPath, "utf8"));
+  if (!existsSync(configPath)) return false;
+  return codexSectionLines(splitLines(readFileSync(configPath, "utf8")), CODEX_TABLE) !== undefined;
 }
 
 /**
