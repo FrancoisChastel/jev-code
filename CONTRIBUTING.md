@@ -79,12 +79,15 @@ build instead with `node dist/cli.js setup claude --project --command "node $PWD
    plugin `.mcp.json`, and the pinned launch commands in the README and guides. Move the changelog
    entries under a new heading, then commit as `chore: release vX.Y.Z`. Open the release PR and
    paste the security review report into it.
-3. Tag, once the release PR is merged: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. Bring the release branch up to date with `main`, wait for CI to pass, and tag its head without
+   merging the PR yet: `git tag vX.Y.Z && git push origin vX.Y.Z`. The plugin's `.mcp.json` on
+   `main` pins the npm version, so merging before npm has that version would leave anyone who
+   installs or updates the plugin in between with a server that cannot start.
 4. The release workflow runs the security gate (`.github/workflows/security.yml`) and the full
    check on the tagged commit, verifies the tag matches `package.json`, and creates the GitHub
    release from the changelog. It does not publish to npm.
 5. Once it passes, publish by hand from a clean checkout of the tag, logged in to npm with publish
-   rights for `@french-castle`:
+   rights for `@french-castle`, in an interactive terminal because npm asks for a second factor:
 
    ```bash
    git switch --detach vX.Y.Z && npm ci && npm publish
@@ -93,6 +96,8 @@ build instead with `node dist/cli.js setup claude --project --command "node $PWD
    `prepublishOnly` runs `npm run check` first, so a failing build never reaches npm. When a
    host's mapping changed, run its live tests before publishing, for example
    `OPENAI_API_KEY=... JEV_CODE_PROVIDER=openai npm run test:e2e`.
+6. Once `npm view @french-castle/jev-code version` shows the new version, merge the release PR with
+   a merge commit, not a squash or rebase, so the tagged commit is part of `main`.
 
 ## Security review
 
