@@ -93,6 +93,11 @@ variables into the harness's MCP configuration when they are set:
 
 Pi reads the shell it runs in, so nothing is written for it.
 
+When the shell names no usable host (no key, or settings that conflict), `setup` keeps the
+variables the harness's entry already has and only moves the version. They are kept as a whole,
+never mixed with the shell's: a saved key beside an address from the shell could reach a host it
+is not for. Set a key in the shell and run `setup` again to replace them.
+
 `--no-env` leaves the key out, and the server then reads it from the environment at runtime.
 With `--project`, the key itself never goes into a file in the repository. Claude Code's
 `.mcp.json` gets a reference such as `${TYPESAFE_API_KEY}`, and OpenCode's `opencode.json` gets

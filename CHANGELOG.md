@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Upgrading from 0.5.1
+
+Installs pinned to 0.5.1 keep running it until you run `setup` again or update the plugin. Then:
+
+- **Project installs need the key exported.** `setup --project` replaces a key stored in `.mcp.json`
+  or `opencode.json` with the name of its variable. Export it in the shell that starts your agent,
+  rotate it if the file was ever shared, and delete the backup.
+- **Some addresses are refused, with an error that says why:** plain `http://` to a known vendor or
+  to any Azure host, a base URL that redirects, and `TYPESAFE_API_KEY` sent to an Azure AI or
+  Perplexity address.
+- **A gateway of your own must answer in the System One shape.** `jev_ask` leaves out an answer with
+  no `type`, or with a label you did not offer; `jev_classify` marks such a label for review.
+
 ### Added
 
 - Five more decision APIs, all opt-in through `JEV_CODE_PROVIDER`:
@@ -84,6 +97,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `setup` no longer drops a saved key when the shell has none. A key pasted into an earlier setup
+  lives only in the harness config, and upgrading used to rewrite the entry without it; the
+  entry's variables are now kept and only the version moves.
+- `jev-code help` lists every host `JEV_CODE_PROVIDER` accepts.
 - `setup` reports a harness CLI that cannot be started (a `.cmd` shim on Windows, say) as a
   failed step instead of crashing.
 

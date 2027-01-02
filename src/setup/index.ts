@@ -4,6 +4,7 @@ import { describeConfig, describeProviderInUse } from "../core/config.js";
 import { PROVIDERS } from "../core/providers.js";
 import { PACKAGE_NAME, VERSION } from "../version.js";
 import {
+  backupFile,
   defaultServerCommand,
   holdsSecret,
   isSecretName,
@@ -28,6 +29,7 @@ import {
   type Harness,
   harnessPaths,
 } from "./harnesses.js";
+import { savedServerEnv, shellNamesHost } from "./saved.js";
 import { installSkill } from "./skills.js";
 
 export type SetupScope = "user" | "project";
@@ -87,6 +89,8 @@ interface Resolved {
   exec: Exec;
   which: Which;
   spec: McpServerSpec;
+  /** The spec carries the harness's saved environment, because the shell names no host. */
+  kept?: true;
 }
 
 /** Install the Jev skill and register the Jev tool in local coding agents. */
@@ -124,10 +128,19 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupReport>
   const actions: SetupAction[] = [];
   const notes: string[] = [];
   const installedSkillDirs = new Map<string, Harness>();
+  const keepSaved = bakeEnv && !shellNamesHost(env);
+  const kept: KeptEnv[] = [];
 
   for (const harness of harnesses) {
     if (resolved.skill) actions.push(skillAction(harness, resolved, installedSkillDirs));
-    if (resolved.tool) actions.push(await toolAction(harness, resolved));
+    if (!resolved.tool) continue;
+    const saved = keepSaved ? savedServerEnv(harness, resolved) : undefined;
+    const action = await toolAction(
+      harness,
+      saved ? { ...resolved, spec: { ...resolved.spec, env: saved }, kept: true } : resolved,
+    );
+    actions.push(action);
+    if (saved && action.status !== "failed") kept.push({ harness, env: saved });
   }
 
   if (harnesses.length === 0) {
@@ -135,13 +148,44 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupReport>
       "No harness detected. Pass names explicitly, e.g. `jev-code setup claude codex pi opencode`, or `--all`.",
     );
   }
-  if (resolved.tool) notes.push(...keyNotes(env, bakeEnv, resolved.scope));
+  if (resolved.tool) notes.push(...keyNotes(env, bakeEnv, resolved.scope, kept));
   return { scope: resolved.scope, dryRun: resolved.dryRun, harnesses, actions, notes };
 }
 
+interface KeptEnv {
+  harness: Harness;
+  env: Record<string, string>;
+}
+
+/** Say that saved configuration was kept, and what a project still needs from the shell. */
+function keptNotes(problem: string | undefined, scope: SetupScope, kept: KeptEnv[]): string[] {
+  const why = problem ?? "No API key found in this shell.";
+  const names = new Intl.ListFormat("en").format(
+    kept.map(({ harness }) => HARNESS_LABEL[harness]),
+  );
+  const notes = [
+    `${why} ${names} kept the configuration saved by an earlier setup. Set a key in the shell and run setup again to replace it.`,
+  ];
+  // Codex has no project file: its entry is the user's, and keeps the key itself.
+  const moved = kept.filter(({ harness, env }) => harness !== "codex" && holdsSecret(env));
+  if (scope === "project" && moved.length) {
+    const keys = [...new Set(moved.flatMap(({ env }) => Object.keys(env).filter(isSecretName)))];
+    notes.push(
+      `Project files no longer hold the key itself: export ${keys.join(", ")} before starting your agent. If the project file was your only copy, take the key from its .bak-* backup before deleting that.`,
+    );
+  }
+  return notes;
+}
+
 /** Explain which key setup found, where it went, and what to do when it found none. */
-function keyNotes(env: NodeJS.ProcessEnv, bakeEnv: boolean, scope: SetupScope): string[] {
+function keyNotes(
+  env: NodeJS.ProcessEnv,
+  bakeEnv: boolean,
+  scope: SetupScope,
+  kept: KeptEnv[],
+): string[] {
   const summary = describeConfig(env);
+  if (kept.length) return keptNotes(summary.problem, scope, kept);
   if (!summary.hasApiKey) {
     const names = PROVIDERS.map((provider) => provider.keyEnv).join(", ");
     return [
@@ -409,6 +453,8 @@ async function claudeTool(resolved: Resolved): Promise<SetupAction> {
     resolved.scope === "project"
       ? async () => mcpEntryCommand(join(resolved.cwd, ".mcp.json"), "mcpServers")
       : (run: Run) => listedCommand(run, /user/i);
+  // The CLI rewrites .mcp.json without a backup, and this may be the key's only copy.
+  if (leaked && resolved.kept) backupFile(projectFile);
   const action = await registerViaCli(harness, resolved, {
     cli: "claude",
     binary,

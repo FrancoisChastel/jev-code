@@ -148,6 +148,12 @@ export function writeFileWithBackup(
   return backup;
 }
 
+/** Keep a copy of a file another program is about to rewrite; undefined when it is absent. */
+export function backupFile(path: string): string | undefined {
+  const previous = readIfPresent(path);
+  return previous === undefined ? undefined : writeBackup(path, previous);
+}
+
 function readIfPresent(path: string): Buffer | undefined {
   try {
     return readFileSync(path);
@@ -343,6 +349,41 @@ export function codexTomlServerCommand(configPath: string): string[] | undefined
   try {
     const parsedArgs = args ? (JSON.parse(args) as unknown[]).map(String) : [];
     return [String(JSON.parse(command)), ...parsedArgs];
+  } catch {
+    return undefined;
+  }
+}
+
+const TOML_PAIR = /(?:"([A-Za-z0-9_]+)"|([A-Za-z0-9_]+))\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/g;
+
+/**
+ * The environment our Codex entry hands the server, from its env sub-table or an inline table,
+ * or undefined when there is none. Reads the strings this tool and the codex CLI write, and
+ * single-quoted ones; anything else is skipped.
+ */
+export function codexTomlServerEnv(configPath: string): Record<string, string> | undefined {
+  if (!existsSync(configPath)) return undefined;
+  const pairs: Array<[string, string]> = [];
+  let table = "";
+  for (const raw of splitLines(readFileSync(configPath, "utf8"))) {
+    const line = raw.trim();
+    if (line.startsWith("[")) table = line;
+    const inline = CODEX_TABLE.test(table) && /^env\s*=\s*\{/.test(line);
+    if (line.startsWith("#") || !(inline || table === CODEX_ENV_TABLE)) continue;
+    for (const [, quotedName, bareName, literal = ""] of line.matchAll(TOML_PAIR)) {
+      const value = tomlString(literal);
+      if (value !== undefined) pairs.push([quotedName ?? bareName ?? "", value]);
+      if (!inline) break;
+    }
+  }
+  return pairs.length ? Object.fromEntries(pairs) : undefined;
+}
+
+/** A one-line TOML string: literal in single quotes, else read as JSON, which covers basic ones. */
+function tomlString(literal: string): string | undefined {
+  if (literal.startsWith("'")) return literal.slice(1, -1);
+  try {
+    return String(JSON.parse(literal));
   } catch {
     return undefined;
   }
